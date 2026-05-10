@@ -1,0 +1,946 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>嵌入式实时仪表盘</title>
+
+    <!-- TailwindCSS (CDN) -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- ECharts (CDN) -->
+    <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"></script>
+
+    <style>
+        /* 自定义样式补充 */
+        .chart-container {
+            width: 100%;
+            height: 320px;
+            min-height: 260px;
+        }
+        .mini-chart {
+            width: 100%;
+            height: 60px;
+        }
+        .card-hover {
+            transition: box-shadow 0.2s ease, transform 0.2s ease;
+        }
+        .card-hover:hover {
+            box-shadow: 0 8px 24px rgba(0,0,0,0.12);
+            transform: translateY(-2px);
+        }
+        .status-dot {
+            display: inline-block;
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            margin-right: 6px;
+            animation: pulse 1.5s ease-in-out infinite;
+        }
+        .status-dot.connected {
+            background-color: #22c55e;
+        }
+        .status-dot.disconnected {
+            background-color: #ef4444;
+            animation: none;
+        }
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+        .value-display {
+            font-variant-numeric: tabular-nums;
+        }
+        /* 滚动条美化 */
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: #1e293b; }
+        ::-webkit-scrollbar-thumb { background: #475569; border-radius: 3px; }
+        ::-webkit-scrollbar-thumb:hover { background: #64748b; }
+    </style>
+</head>
+<body class="bg-slate-900 text-slate-100 font-sans antialiased min-h-screen">
+
+    <!-- ========== 顶部标题栏 ========== -->
+    <header class="bg-slate-800 border-b border-slate-700 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-3">
+            <h1 class="text-lg font-bold text-white tracking-wide">
+                &#x2699; 嵌入式实时仪表盘
+            </h1>
+            <span id="connectionStatus" class="inline-flex items-center text-sm text-slate-400">
+                <span class="status-dot disconnected" id="statusDot"></span>
+                <span id="statusText">未连接</span>
+            </span>
+        </div>
+        <div class="flex items-center gap-3 text-sm text-slate-400">
+            <span id="dataRate">0 点/秒</span>
+            <span id="clientCount">0 客户端</span>
+            <span id="updateTime">--:--:--</span>
+        </div>
+    </header>
+
+    <!-- ========== 主内容 ========== -->
+    <main class="p-3 md:p-4 max-w-7xl mx-auto">
+
+        <!-- ===== 4个通道卡片（实时数值 + 迷你趋势图） ===== -->
+        <section class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4" id="channelCards">
+            <!-- 由 JS 动态生成 -->
+        </section>
+
+        <!-- ===== 主图表区 ===== -->
+        <section class="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-4">
+            <!-- 实时波形图 -->
+            <div class="bg-slate-800 rounded-xl p-3 card-hover border border-slate-700">
+                <div class="flex items-center justify-between mb-2">
+                    <h2 class="text-sm font-semibold text-slate-300">实时波形</h2>
+                    <div class="flex gap-2 text-xs">
+                        <button class="waveform-pause-btn px-2 py-1 rounded bg-slate-700 hover:bg-slate-600 text-slate-300 transition-colors">暂停</button>
+                    </div>
+                </div>
+                <div id="chartWaveform" class="chart-container"></div>
+            </div>
+
+            <!-- 实时频谱图 -->
+            <div class="bg-slate-800 rounded-xl p-3 card-hover border border-slate-700">
+                <div class="flex items-center justify-between mb-2">
+                    <h2 class="text-sm font-semibold text-slate-300">实时频谱</h2>
+                    <select id="spectrumChannelSelect" class="text-xs bg-slate-700 border border-slate-600 rounded px-2 py-1 text-slate-200 outline-none focus:ring-2 focus:ring-blue-500">
+                        <option value="0">CH0</option>
+                        <option value="1">CH1</option>
+                        <option value="2">CH2</option>
+                        <option value="3">CH3</option>
+                    </select>
+                </div>
+                <div id="chartSpectrum" class="chart-container"></div>
+            </div>
+
+            <!-- 仪表盘 -->
+            <div class="bg-slate-800 rounded-xl p-3 card-hover border border-slate-700">
+                <div class="flex items-center justify-between mb-2">
+                    <h2 class="text-sm font-semibold text-slate-300">通道仪表</h2>
+                </div>
+                <div id="chartGauge" class="chart-container" style="height:360px;"></div>
+            </div>
+
+            <!-- 历史趋势图 -->
+            <div class="bg-slate-800 rounded-xl p-3 card-hover border border-slate-700">
+                <div class="flex items-center justify-between mb-2">
+                    <h2 class="text-sm font-semibold text-slate-300">历史趋势 (最近60秒)</h2>
+                    <div class="flex gap-2 text-xs">
+                        <button class="history-zoom-btn px-2 py-1 rounded bg-slate-700 hover:bg-slate-600 text-slate-300 transition-colors" data-seconds="30">30s</button>
+                        <button class="history-zoom-btn px-2 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white transition-colors" data-seconds="60">60s</button>
+                        <button class="history-zoom-btn px-2 py-1 rounded bg-slate-700 hover:bg-slate-600 text-slate-300 transition-colors" data-seconds="120">120s</button>
+                    </div>
+                </div>
+                <div id="chartHistory" class="chart-container"></div>
+            </div>
+        </section>
+
+        <!-- ===== 底部控制区 ===== -->
+        <section class="bg-slate-800 rounded-xl p-4 border border-slate-700">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <!-- 左侧控制 -->
+                <div class="flex flex-wrap items-center gap-3">
+                    <!-- 开始/停止 -->
+                    <button id="btnToggle"
+                            class="px-4 py-2 rounded-lg text-sm font-medium transition-colors bg-green-600 hover:bg-green-500 text-white">
+                        &#x25B6; 开始
+                    </button>
+                    <!-- 清空数据 -->
+                    <button id="btnClear"
+                            class="px-4 py-2 rounded-lg text-sm font-medium transition-colors bg-slate-700 hover:bg-slate-600 text-slate-200">
+                        &#x1F5D1; 清空
+                    </button>
+                    <!-- 导出 CSV -->
+                    <button id="btnExportCSV"
+                            class="px-4 py-2 rounded-lg text-sm font-medium transition-colors bg-slate-700 hover:bg-slate-600 text-slate-200">
+                        &#x1F4E5; 导出 CSV
+                    </button>
+                </div>
+
+                <!-- 右侧: 通道选择开关 -->
+                <div class="flex flex-wrap items-center gap-2 text-xs">
+                    <span class="text-slate-400 mr-1">通道:</span>
+                    <label class="channel-toggle flex items-center gap-1 cursor-pointer" data-ch="0">
+                        <input type="checkbox" checked class="sr-only peer">
+                        <span class="w-8 h-4 flex items-center rounded-full bg-slate-600 peer-checked:bg-blue-600 transition-colors after:content-[''] after:w-3 after:h-3 after:rounded-full after:bg-white after:translate-x-0.5 peer-checked:after:translate-x-4 after:transition-transform"></span>
+                        <span class="text-slate-300">CH0</span>
+                    </label>
+                    <label class="channel-toggle flex items-center gap-1 cursor-pointer" data-ch="1">
+                        <input type="checkbox" checked class="sr-only peer">
+                        <span class="w-8 h-4 flex items-center rounded-full bg-slate-600 peer-checked:bg-blue-600 transition-colors after:content-[''] after:w-3 after:h-3 after:rounded-full after:bg-white after:translate-x-0.5 peer-checked:after:translate-x-4 after:transition-transform"></span>
+                        <span class="text-slate-300">CH1</span>
+                    </label>
+                    <label class="channel-toggle flex items-center gap-1 cursor-pointer" data-ch="2">
+                        <input type="checkbox" checked class="sr-only peer">
+                        <span class="w-8 h-4 flex items-center rounded-full bg-slate-600 peer-checked:bg-blue-600 transition-colors after:content-[''] after:w-3 after:h-3 after:rounded-full after:bg-white after:translate-x-0.5 peer-checked:after:translate-x-4 after:transition-transform"></span>
+                        <span class="text-slate-300">CH2</span>
+                    </label>
+                    <label class="channel-toggle flex items-center gap-1 cursor-pointer" data-ch="3">
+                        <input type="checkbox" checked class="sr-only peer">
+                        <span class="w-8 h-4 flex items-center rounded-full bg-slate-600 peer-checked:bg-blue-600 transition-colors after:content-[''] after:w-3 after:h-3 after:rounded-full after:bg-white after:translate-x-0.5 peer-checked:after:translate-x-4 after:transition-transform"></span>
+                        <span class="text-slate-300">CH3</span>
+                    </label>
+                </div>
+            </div>
+        </section>
+
+    </main>
+
+    <!-- ============================================================ -->
+    <!-- JavaScript -->
+    <!-- ============================================================ -->
+    <script>
+    (function() {
+        'use strict';
+
+        // ==========================================================
+        // 配置
+        // ==========================================================
+        // WebSocket 端点: 与 HTTP 同端口，路径 /ws
+        const WS_URL = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws`;
+        const CHANNEL_COLORS = ['#f97316', '#3b82f6', '#22c55e', '#ec4899'];
+        const CHANNEL_NAMES  = ['CH0', 'CH1', 'CH2', 'CH3'];
+        const MAX_POINTS = 200;       // 波形图显示点数
+        const SPECTRUM_POINTS = 128;  // 频谱 FFT 点数
+        const RECONNECT_DELAY = 2000; // 自动重连间隔 (ms)
+
+        // ==========================================================
+        // 状态
+        // ==========================================================
+        const state = {
+            ws: null,
+            connected: false,
+            running: true,
+            paused: false,
+            dataHistory: [],       // 完整历史 [{channels:[], timestamp}]
+            waveformBuffer: [[],[],[],[]], // 各通道独立波形缓冲
+            dataRate: 0,
+            dataCount: 0,
+            rateTimer: null,
+            lastRateTime: Date.now(),
+            channelEnabled: [true, true, true, true],
+            historyWindow: 60,     // 历史图秒数
+        };
+
+        // ==========================================================
+        // DOM 引用
+        // ==========================================================
+        const $ = (id) => document.getElementById(id);
+        const statusDot      = $('statusDot');
+        const statusText     = $('statusText');
+        const dataRateEl     = $('dataRate');
+        const clientCountEl  = $('clientCount');
+        const updateTimeEl   = $('updateTime');
+        const btnToggle      = $('btnToggle');
+        const btnClear       = $('btnClear');
+        const btnExportCSV   = $('btnExportCSV');
+        const channelCards   = $('channelCards');
+        const spectrumSelect = $('spectrumChannelSelect');
+
+        // ==========================================================
+        // ECharts 图表初始化
+        // ==========================================================
+        let chartWaveform, chartSpectrum, chartGauge, chartHistory;
+
+        function initCharts() {
+            // --- 波形图 ---
+            chartWaveform = echarts.init($('chartWaveform'), 'dark');
+            chartWaveform.setOption({
+                tooltip: {
+                    trigger: 'axis',
+                    formatter: function(params) {
+                        let html = `<div style="font-size:12px">t = ${params[0].axisValue.toFixed(2)}s</div>`;
+                        params.forEach(p => {
+                            html += `<div style="color:${p.color}">${p.seriesName}: <b>${p.value.toFixed(3)}V</b></div>`;
+                        });
+                        return html;
+                    },
+                    backgroundColor: 'rgba(30,41,59,0.9)',
+                    borderColor: '#475569',
+                },
+                legend: {
+                    data: CHANNEL_NAMES,
+                    textStyle: { color: '#94a3b8', fontSize: 11 },
+                    top: 0,
+                    right: 20,
+                },
+                grid: { left: 50, right: 20, top: 30, bottom: 30 },
+                xAxis: {
+                    type: 'value',
+                    name: '时间 (s)',
+                    nameTextStyle: { color: '#64748b', fontSize: 10 },
+                    axisLine: { lineStyle: { color: '#475569' } },
+                    splitLine: { lineStyle: { color: '#334155', type: 'dashed' } },
+                    axisLabel: { color: '#94a3b8', fontSize: 10 },
+                },
+                yAxis: {
+                    type: 'value',
+                    name: '电压 (V)',
+                    min: 0,
+                    max: 3.3,
+                    nameTextStyle: { color: '#64748b', fontSize: 10 },
+                    axisLine: { lineStyle: { color: '#475569' } },
+                    splitLine: { lineStyle: { color: '#334155', type: 'dashed' } },
+                    axisLabel: { color: '#94a3b8', fontSize: 10 },
+                },
+                dataZoom: [
+                    { type: 'inside', xAxisIndex: 0, filterMode: 'none' },
+                    { type: 'slider', xAxisIndex: 0, height: 16, bottom: 5, borderColor: '#475569', fillerColor: 'rgba(59,130,246,0.15)', handleStyle: { color: '#3b82f6' } },
+                ],
+                series: CHANNEL_NAMES.map((name, i) => ({
+                    name: name,
+                    type: 'line',
+                    showSymbol: false,
+                    smooth: true,
+                    lineStyle: { width: 2, color: CHANNEL_COLORS[i] },
+                    itemStyle: { color: CHANNEL_COLORS[i] },
+                    data: [],
+                    animation: false,
+                })),
+            });
+
+            // --- 频谱图 ---
+            chartSpectrum = echarts.init($('chartSpectrum'), 'dark');
+            chartSpectrum.setOption({
+                tooltip: {
+                    trigger: 'axis',
+                    formatter: function(params) {
+                        const p = params[0];
+                        return `频率: ${p.axisValue.toFixed(1)} Hz<br>幅值: <b>${p.value.toFixed(4)}</b>`;
+                    },
+                    backgroundColor: 'rgba(30,41,59,0.9)',
+                    borderColor: '#475569',
+                },
+                grid: { left: 50, right: 20, top: 20, bottom: 30 },
+                xAxis: {
+                    type: 'value',
+                    name: '频率 (Hz)',
+                    nameTextStyle: { color: '#64748b', fontSize: 10 },
+                    axisLine: { lineStyle: { color: '#475569' } },
+                    splitLine: { lineStyle: { color: '#334155', type: 'dashed' } },
+                    axisLabel: { color: '#94a3b8', fontSize: 10 },
+                },
+                yAxis: {
+                    type: 'value',
+                    name: '幅值',
+                    nameTextStyle: { color: '#64748b', fontSize: 10 },
+                    axisLine: { lineStyle: { color: '#475569' } },
+                    splitLine: { lineStyle: { color: '#334155', type: 'dashed' } },
+                    axisLabel: { color: '#94a3b8', fontSize: 10 },
+                },
+                dataZoom: [
+                    { type: 'inside', xAxisIndex: 0 },
+                ],
+                series: [{
+                    type: 'line',
+                    showSymbol: false,
+                    lineStyle: { width: 2, color: '#3b82f6' },
+                    areaStyle: { color: 'rgba(59,130,246,0.15)' },
+                    data: [],
+                    animation: false,
+                }],
+            });
+
+            // --- 仪表盘 (温度计式) ---
+            chartGauge = echarts.init($('chartGauge'), 'dark');
+            // 创建 4 个仪表盘，2x2 布局
+            const gaugeOptions = [];
+            for (let i = 0; i < 4; i++) {
+                gaugeOptions.push({
+                    type: 'gauge',
+                    center: [`${25 + (i % 2) * 50}%`, `${35 + Math.floor(i / 2) * 55}%`],
+                    radius: '40%',
+                    startAngle: 220,
+                    endAngle: -40,
+                    min: 0,
+                    max: 3.3,
+                    splitNumber: 3,
+                    progress: {
+                        show: true,
+                        width: 8,
+                        roundCap: true,
+                        itemStyle: { color: CHANNEL_COLORS[i] },
+                    },
+                    axisLine: {
+                        lineStyle: { width: 8, color: [[1, '#1e293b']] },
+                    },
+                    axisTick: {
+                        distance: -8,
+                        length: 5,
+                        lineStyle: { color: '#475569' },
+                    },
+                    splitLine: {
+                        distance: -8,
+                        length: 10,
+                        lineStyle: { color: '#64748b', width: 2 },
+                    },
+                    axisLabel: {
+                        distance: 8,
+                        color: '#94a3b8',
+                        fontSize: 9,
+                        formatter: '{value}',
+                    },
+                    pointer: { show: false },
+                    title: {
+                        offsetCenter: [0, '60%'],
+                        fontSize: 12,
+                        color: '#cbd5e1',
+                    },
+                    detail: {
+                        offsetCenter: [0, '40%'],
+                        fontSize: 16,
+                        fontWeight: 'bold',
+                        color: CHANNEL_COLORS[i],
+                        formatter: `{value}V`,
+                    },
+                    data: [{ value: 0, name: CHANNEL_NAMES[i] }],
+                });
+            }
+            chartGauge.setOption({ series: gaugeOptions });
+
+            // --- 历史趋势图 ---
+            chartHistory = echarts.init($('chartHistory'), 'dark');
+            chartHistory.setOption({
+                tooltip: {
+                    trigger: 'axis',
+                    formatter: function(params) {
+                        let html = `<div style="font-size:12px">${params[0].axisValue}</div>`;
+                        params.forEach(p => {
+                            html += `<div style="color:${p.color}">${p.seriesName}: <b>${p.value.toFixed(3)}V</b></div>`;
+                        });
+                        return html;
+                    },
+                    backgroundColor: 'rgba(30,41,59,0.9)',
+                    borderColor: '#475569',
+                },
+                legend: {
+                    data: CHANNEL_NAMES,
+                    textStyle: { color: '#94a3b8', fontSize: 11 },
+                    top: 0,
+                    right: 20,
+                },
+                grid: { left: 50, right: 20, top: 30, bottom: 30 },
+                xAxis: {
+                    type: 'time',
+                    axisLine: { lineStyle: { color: '#475569' } },
+                    splitLine: { lineStyle: { color: '#334155', type: 'dashed' } },
+                    axisLabel: { color: '#94a3b8', fontSize: 10 },
+                },
+                yAxis: {
+                    type: 'value',
+                    min: 0,
+                    max: 3.3,
+                    name: '电压 (V)',
+                    nameTextStyle: { color: '#64748b', fontSize: 10 },
+                    axisLine: { lineStyle: { color: '#475569' } },
+                    splitLine: { lineStyle: { color: '#334155', type: 'dashed' } },
+                    axisLabel: { color: '#94a3b8', fontSize: 10 },
+                },
+                dataZoom: [
+                    { type: 'inside', xAxisIndex: 0 },
+                ],
+                series: CHANNEL_NAMES.map((name, i) => ({
+                    name: name,
+                    type: 'line',
+                    showSymbol: false,
+                    smooth: true,
+                    lineStyle: { width: 1.5, color: CHANNEL_COLORS[i] },
+                    itemStyle: { color: CHANNEL_COLORS[i] },
+                    data: [],
+                    animation: false,
+                })),
+            });
+
+            // 窗口大小变化自适应
+            window.addEventListener('resize', () => {
+                chartWaveform.resize();
+                chartSpectrum.resize();
+                chartGauge.resize();
+                chartHistory.resize();
+            });
+        }
+
+        // ==========================================================
+        // 通道卡片 UI
+        // ==========================================================
+        function createChannelCards() {
+            channelCards.innerHTML = CHANNEL_NAMES.map((name, i) => `
+                <div class="bg-slate-800 rounded-xl p-3 card-hover border border-slate-700/50" data-ch="${i}">
+                    <div class="flex items-center justify-between mb-1">
+                        <span class="text-xs font-semibold" style="color:${CHANNEL_COLORS[i]}">${name}</span>
+                        <span class="text-xs text-slate-500">CH${i}</span>
+                    </div>
+                    <div class="value-display text-2xl font-bold mb-1" style="color:${CHANNEL_COLORS[i]}" id="cardValue${i}">0.000</div>
+                    <div class="text-xs text-slate-400 mb-1">
+                        <span>满量程: 3.3V</span>
+                        <span class="float-right" id="cardPercent${i}">0%</span>
+                    </div>
+                    <!-- 迷你趋势图 -->
+                    <div id="miniChart${i}" class="mini-chart"></div>
+                </div>
+            `).join('');
+
+            // 初始化迷你趋势图 (ECharts)
+            CHANNEL_NAMES.forEach((_, i) => {
+                const mini = echarts.init(document.getElementById(`miniChart${i}`), 'dark');
+                mini.setOption({
+                    grid: { left: 0, right: 0, top: 2, bottom: 0 },
+                    xAxis: { show: false, type: 'value' },
+                    yAxis: { show: false, min: 0, max: 3.3 },
+                    series: [{
+                        type: 'line',
+                        data: [],
+                        showSymbol: false,
+                        smooth: true,
+                        lineStyle: { width: 1.5, color: CHANNEL_COLORS[i] },
+                        areaStyle: { color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1, colorStops: [{ offset: 0, color: CHANNEL_COLORS[i] + '40' }, { offset: 1, color: CHANNEL_COLORS[i] + '05' }] } },
+                        animation: false,
+                    }],
+                });
+                window[`miniChart${i}`] = mini;
+            });
+        }
+
+        // ==========================================================
+        // WebSocket 连接管理（自动重连）
+        // ==========================================================
+        function connectWS() {
+            if (state.ws && (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING)) {
+                return;
+            }
+
+            setStatus(false, '连接中...');
+
+            try {
+                state.ws = new WebSocket(WS_URL);
+
+                state.ws.onopen = () => {
+                    setStatus(true, '已连接');
+                    state.connected = true;
+                    // 请求历史数据
+                    state.ws.send(JSON.stringify({ command: 'get_history' }));
+                };
+
+                state.ws.onmessage = (event) => {
+                    try {
+                        const msg = JSON.parse(event.data);
+                        handleMessage(msg);
+                    } catch (e) {
+                        console.warn('消息解析失败:', e);
+                    }
+                };
+
+                state.ws.onclose = () => {
+                    setStatus(false, '已断开');
+                    state.connected = false;
+                    state.ws = null;
+                    // 自动重连
+                    setTimeout(connectWS, RECONNECT_DELAY);
+                };
+
+                state.ws.onerror = () => {
+                    // onclose 会随后触发
+                };
+            } catch (e) {
+                setStatus(false, '连接失败');
+                setTimeout(connectWS, RECONNECT_DELAY);
+            }
+        }
+
+        function setStatus(connected, text) {
+            statusDot.className = `status-dot ${connected ? 'connected' : 'disconnected'}`;
+            statusText.textContent = text;
+            if (connected) {
+                updateTimeEl.textContent = new Date().toLocaleTimeString();
+            }
+        }
+
+        // ==========================================================
+        // 消息处理
+        // ==========================================================
+        function handleMessage(msg) {
+            if (msg.type === 'data') {
+                // 新数据点
+                if (state.paused || !state.running) return;
+
+                const data = {
+                    channels: msg.channels || [0,0,0,0],
+                    timestamp: msg.timestamp || Date.now() / 1000,
+                };
+                state.dataHistory.push(data);
+
+                // 更新各通道缓冲
+                data.channels.forEach((v, i) => {
+                    state.waveformBuffer[i].push({ time: data.timestamp, value: v });
+                    if (state.waveformBuffer[i].length > MAX_POINTS) {
+                        state.waveformBuffer[i].shift();
+                    }
+                });
+
+                state.dataCount++;
+                updateCharts(data);
+                updateCards(data);
+
+            } else if (msg.type === 'history') {
+                // 历史数据回放
+                if (msg.data && Array.isArray(msg.data)) {
+                    msg.data.forEach(d => {
+                        if (d.channels) {
+                            state.dataHistory.push({ channels: d.channels, timestamp: d.timestamp });
+                            d.channels.forEach((v, i) => {
+                                state.waveformBuffer[i].push({ time: d.timestamp, value: v });
+                                if (state.waveformBuffer[i].length > MAX_POINTS) {
+                                    state.waveformBuffer[i].shift();
+                                }
+                            });
+                        }
+                    });
+                    // 刷新历史图
+                    updateHistoryChart();
+                }
+            } else if (msg.type === 'status') {
+                if (msg.message === 'cleared') {
+                    // 清空确认
+                }
+            }
+        }
+
+        // ==========================================================
+        // 图表更新
+        // ==========================================================
+        function updateCharts(data) {
+            const now = data.timestamp;
+
+            // ---- 波形图 ----
+            if (!state.paused) {
+                const seriesData = state.waveformBuffer.map((buf, i) => ({
+                    name: CHANNEL_NAMES[i],
+                    type: 'line',
+                    showSymbol: false,
+                    smooth: true,
+                    lineStyle: { width: 2, color: CHANNEL_COLORS[i] },
+                    itemStyle: { color: CHANNEL_COLORS[i] },
+                    data: buf.map(p => [p.time, p.value]),
+                    animation: false,
+                }));
+                chartWaveform.setOption({ series: seriesData });
+            }
+
+            // ---- 频谱图 ----
+            updateSpectrum(data);
+
+            // ---- 仪表盘 ----
+            const gaugeData = data.channels.map((v, i) => ({
+                value: v,
+                name: CHANNEL_NAMES[i],
+            }));
+            chartGauge.setOption({
+                series: gaugeData.map((d, i) => ({
+                    type: 'gauge',
+                    data: [{ value: d.value, name: d.name }],
+                    detail: { formatter: `${d.value.toFixed(3)}V` },
+                })),
+            });
+
+            // ---- 历史趋势图 ----
+            updateHistoryChart();
+
+            // ---- 迷你趋势图 ----
+            data.channels.forEach((v, i) => {
+                const mini = window[`miniChart${i}`];
+                if (mini) {
+                    const buf = state.waveformBuffer[i];
+                    mini.setOption({
+                        series: [{
+                            data: buf.map(p => [p.time, p.value]),
+                        }],
+                    });
+                }
+            });
+        }
+
+        function updateSpectrum(data) {
+            const chIdx = parseInt(spectrumSelect.value);
+            const values = data.channels;
+
+            // 从历史中收集足够数据做 FFT
+            const recent = [];
+            const buf = state.waveformBuffer[chIdx];
+            // 取最近 SPECTRUM_POINTS 个点
+            const count = Math.min(buf.length, SPECTRUM_POINTS);
+            for (let i = buf.length - count; i < buf.length; i++) {
+                recent.push(buf[i].value);
+            }
+
+            if (recent.length < 4) return;
+
+            // 简单 FFT (手工计算，避免依赖外部库)
+            const N = nextPow2(recent.length);
+            // 补零
+            const padded = new Array(N).fill(0);
+            recent.forEach((v, i) => { padded[i] = v - 1.65; }); // 去直流
+
+            const spectrum = fftMagnitude(padded);
+
+            // 计算频率轴 (假设 10Hz 采样率，实际从后端来)
+            const sampleRate = 20; // Hz，与 config.SIM_SAMPLE_RATE 匹配
+            const freqs = [];
+            const mags = [];
+            for (let i = 0; i < N / 2; i++) {
+                freqs.push((i * sampleRate) / N);
+                mags.push(spectrum[i]);
+            }
+
+            chartSpectrum.setOption({
+                series: [{
+                    data: freqs.map((f, i) => [f, mags[i]]),
+                }],
+            });
+        }
+
+        function updateHistoryChart() {
+            const now = Date.now() / 1000;
+            const cutoff = now - state.historyWindow;
+            const recent = state.dataHistory.filter(d => d.timestamp >= cutoff);
+
+            if (recent.length === 0) return;
+
+            const seriesData = CHANNEL_NAMES.map((_, i) => ({
+                name: CHANNEL_NAMES[i],
+                type: 'line',
+                showSymbol: false,
+                smooth: true,
+                lineStyle: { width: 1.5, color: CHANNEL_COLORS[i] },
+                data: recent.map(d => [d.timestamp * 1000, d.channels[i] || 0]),
+                animation: false,
+            }));
+
+            chartHistory.setOption({ series: seriesData });
+        }
+
+        // ==========================================================
+        // 通道卡片更新
+        // ==========================================================
+        function updateCards(data) {
+            data.channels.forEach((v, i) => {
+                const valEl = document.getElementById(`cardValue${i}`);
+                const pctEl = document.getElementById(`cardPercent${i}`);
+                if (valEl) valEl.textContent = v.toFixed(3);
+                if (pctEl) pctEl.textContent = ((v / 3.3) * 100).toFixed(1) + '%';
+            });
+        }
+
+        // ==========================================================
+        // 辅助: FFT (手工 radix-2)
+        // ==========================================================
+        function nextPow2(n) {
+            let p = 1;
+            while (p < n) p <<= 1;
+            return p;
+        }
+
+        function fftMagnitude(signal) {
+            const N = signal.length;
+            // 位反转
+            const indices = new Array(N);
+            indices[0] = 0;
+            for (let i = 1; i < N; i++) {
+                indices[i] = (i & 1) ? (N >> 1) | indices[i >> 1] : indices[i >> 1];
+            }
+
+            // 重排
+            const re = new Float64Array(N);
+            const im = new Float64Array(N);
+            for (let i = 0; i < N; i++) {
+                re[indices[i]] = signal[i];
+                im[indices[i]] = 0;
+            }
+
+            // 蝶形运算
+            for (let len = 2; len <= N; len <<= 1) {
+                const half = len >> 1;
+                const angle = -2 * Math.PI / len;
+                for (let i = 0; i < N; i += len) {
+                    for (let j = 0; j < half; j++) {
+                        const w_re = Math.cos(angle * j);
+                        const w_im = Math.sin(angle * j);
+
+                        const t_re = w_re * re[i + j + half] - w_im * im[i + j + half];
+                        const t_im = w_re * im[i + j + half] + w_im * re[i + j + half];
+
+                        re[i + j + half] = re[i + j] - t_re;
+                        im[i + j + half] = im[i + j] - t_im;
+                        re[i + j] += t_re;
+                        im[i + j] += t_im;
+                    }
+                }
+            }
+
+            // 幅值
+            const mag = new Float64Array(N / 2);
+            for (let i = 0; i < N / 2; i++) {
+                mag[i] = Math.sqrt(re[i] * re[i] + im[i] * im[i]) / N;
+            }
+            return mag;
+        }
+
+        // ==========================================================
+        // 数据速率统计
+        // ==========================================================
+        function updateDataRate() {
+            const now = Date.now();
+            const elapsed = (now - state.lastRateTime) / 1000;
+            if (elapsed > 0) {
+                const rate = Math.round(state.dataCount / elapsed);
+                dataRateEl.textContent = `${rate} 点/秒`;
+            }
+        }
+
+        // 每 2 秒更新速率
+        setInterval(updateDataRate, 2000);
+
+        // 每 30 秒重置计数
+        setInterval(() => {
+            state.dataCount = 0;
+            state.lastRateTime = Date.now();
+        }, 30000);
+
+        // ==========================================================
+        // 导出 CSV
+        // ==========================================================
+        function exportCSV() {
+            if (state.dataHistory.length === 0) {
+                alert('没有数据可导出');
+                return;
+            }
+
+            let csv = '时间戳,CH0(V),CH1(V),CH2(V),CH3(V)\n';
+            state.dataHistory.forEach(d => {
+                const t = new Date(d.timestamp * 1000).toISOString();
+                csv += `${t},${d.channels.join(',')}\n`;
+            });
+
+            const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `dashboard_data_${Date.now()}.csv`;
+            a.click();
+            URL.revokeObjectURL(url);
+        }
+
+        // ==========================================================
+        // 事件绑定
+        // ==========================================================
+
+        // 开始/停止
+        btnToggle.addEventListener('click', () => {
+            state.running = !state.running;
+            btnToggle.innerHTML = state.running ? '&#x25B6; 开始' : '&#x23F8; 暂停';
+            btnToggle.className = `px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
+                state.running ? 'bg-green-600 hover:bg-green-500 text-white' : 'bg-yellow-600 hover:bg-yellow-500 text-white'
+            }`;
+        });
+
+        // 清空
+        btnClear.addEventListener('click', () => {
+            state.dataHistory = [];
+            CHANNEL_NAMES.forEach((_, i) => { state.waveformBuffer[i] = []; });
+            if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+                state.ws.send(JSON.stringify({ command: 'clear' }));
+            }
+            // 重置所有图表
+            chartWaveform.setOption({ series: CHANNEL_NAMES.map((_, i) => ({ data: [] })) });
+            chartSpectrum.setOption({ series: [{ data: [] }] });
+            chartHistory.setOption({ series: CHANNEL_NAMES.map((_, i) => ({ data: [] })) });
+            CHANNEL_NAMES.forEach((_, i) => {
+                const mini = window[`miniChart${i}`];
+                if (mini) mini.setOption({ series: [{ data: [] }] });
+                const valEl = document.getElementById(`cardValue${i}`);
+                const pctEl = document.getElementById(`cardPercent${i}`);
+                if (valEl) valEl.textContent = '0.000';
+                if (pctEl) pctEl.textContent = '0%';
+            });
+        });
+
+        // 导出 CSV
+        btnExportCSV.addEventListener('click', exportCSV);
+
+        // 通道开关
+        document.querySelectorAll('.channel-toggle').forEach(el => {
+            el.addEventListener('click', function(e) {
+                const ch = parseInt(this.dataset.ch);
+                const checkbox = this.querySelector('input[type="checkbox"]');
+                // toggle 在 label 上自动触发
+                setTimeout(() => {
+                    state.channelEnabled[ch] = checkbox.checked;
+                    // 更新波形图可见性
+                    const series = CHANNEL_NAMES.map((name, i) => ({
+                        name: name,
+                        data: state.channelEnabled[i] ? state.waveformBuffer[i].map(p => [p.time, p.value]) : [],
+                    }));
+                    chartWaveform.setOption({ series: series.map((s, i) => ({
+                        ...s,
+                        type: 'line',
+                        showSymbol: false,
+                        smooth: true,
+                        lineStyle: { width: 2, color: CHANNEL_COLORS[i] },
+                        itemStyle: { color: CHANNEL_COLORS[i] },
+                        animation: false,
+                    }))});
+                }, 50);
+            });
+        });
+
+        // 历史图缩放按钮
+        document.querySelectorAll('.history-zoom-btn').forEach(btn => {
+            btn.addEventListener('click', function() {
+                document.querySelectorAll('.history-zoom-btn').forEach(b => {
+                    b.className = b.className.replace(/bg-blue-\w+/g, 'bg-slate-700');
+                    b.className = b.className.replace(/hover:bg-blue-\w+/g, 'hover:bg-slate-600');
+                });
+                this.className = this.className.replace(/bg-slate-\w+/g, 'bg-blue-600');
+                this.className = this.className.replace(/hover:bg-slate-\w+/g, 'hover:bg-blue-500');
+                state.historyWindow = parseInt(this.dataset.seconds);
+            });
+        });
+
+        // 波形图暂停按钮
+        document.querySelector('.waveform-pause-btn').addEventListener('click', function() {
+            state.paused = !state.paused;
+            this.textContent = state.paused ? '继续' : '暂停';
+            this.className = `px-2 py-1 rounded text-xs transition-colors ${
+                state.paused ? 'bg-yellow-600 text-white' : 'bg-slate-700 hover:bg-slate-600 text-slate-300'
+            }`;
+        });
+
+        // 频谱通道选择
+        spectrumSelect.addEventListener('change', () => {
+            // 立即更新频谱
+            if (state.dataHistory.length > 0) {
+                updateSpectrum(state.dataHistory[state.dataHistory.length - 1]);
+            }
+        });
+
+        // ==========================================================
+        // 初始化
+        // ==========================================================
+        createChannelCards();
+        initCharts();
+
+        // 启动 WebSocket 连接
+        connectWS();
+
+        // 定时更新连接时间
+        setInterval(() => {
+            if (state.connected) {
+                updateTimeEl.textContent = new Date().toLocaleTimeString();
+            }
+        }, 1000);
+
+        console.log('嵌入式仪表盘已启动');
+        console.log(`WebSocket 地址: ${WS_URL}`);
+
+    })();
+    </script>
+</body>
+</html>

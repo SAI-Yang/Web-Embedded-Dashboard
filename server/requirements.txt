@@ -1,0 +1,10 @@
+# Web Embedded Dashboard — Python 后端依赖
+# pip install -r requirements.txt
+
+# HTTP + WebSocket 服务（内置 WebSocket 支持）
+aiohttp>=3.9.0
+
+# 串口通信
+pyserial>=3.5
+
+# SQLite3 为 Python 内置，无需额外安装

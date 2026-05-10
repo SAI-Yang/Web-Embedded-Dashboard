@@ -1,0 +1,24 @@
+version: "3.8"
+
+services:
+  dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: web-embedded-dashboard
+    ports:
+      - "8765:8765"
+    volumes:
+      # 映射串口设备（Linux 需要）
+      - /dev:/dev:ro
+      # 持久化 SQLite 数据
+      - ./server/data_history.db:/app/server/data_history.db
+    environment:
+      - SERIAL_PORT=/dev/ttyACM0
+      - SERIAL_BAUDRATE=115200
+      - SERVER_HOST=0.0.0.0
+      - SERVER_PORT=8765
+    devices:
+      # 允许容器访问串口设备
+      - /dev/ttyACM0:/dev/ttyACM0
+    restart: unless-stopped
